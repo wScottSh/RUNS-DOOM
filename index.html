@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RUNS Doom</title>
+    <meta name="description" content="Doom (1993) ported to the RUNS Standard - a faithful implementation using Records, Processors, and Networks">
+    <style>
+        :root {
+            --bg-dark: #0a0a0a;
+            --bg-card: #1a1a1a;
+            --accent: #ff4444;
+            --text: #e0e0e0;
+            --text-dim: #808080;
+        }
+        
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Courier New', monospace;
+            background: var(--bg-dark);
+            color: var(--text);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        
+        h1 {
+            font-size: 2.5rem;
+            color: var(--accent);
+            text-shadow: 0 0 20px rgba(255, 68, 68, 0.5);
+            margin-bottom: 10px;
+            letter-spacing: 4px;
+        }
+        
+        .subtitle {
+            color: var(--text-dim);
+            margin-bottom: 30px;
+            font-size: 0.9rem;
+        }
+        
+        .game-container {
+            background: var(--bg-card);
+            border: 2px solid var(--accent);
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 0 40px rgba(255, 68, 68, 0.2);
+        }
+        
+        #game-canvas {
+            display: block;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+            background: #000;
+        }
+        
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        
+        button, .file-label {
+            background: var(--bg-card);
+            color: var(--accent);
+            border: 1px solid var(--accent);
+            padding: 10px 20px;
+            font-family: inherit;
+            font-size: 1rem;
+            cursor: pointer;
+            transition: all 0.2s;
+            border-radius: 4px;
+        }
+        
+        button:hover, .file-label:hover {
+            background: var(--accent);
+            color: var(--bg-dark);
+        }
+        
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        
+        #wad-input {
+            display: none;
+        }
+        
+        .stats {
+            margin-top: 20px;
+            color: var(--text-dim);
+            font-size: 0.8rem;
+            text-align: center;
+        }
+        
+        .key-help {
+            margin-top: 30px;
+            color: var(--text-dim);
+            font-size: 0.8rem;
+            text-align: center;
+            max-width: 600px;
+        }
+        
+        .key-help kbd {
+            background: var(--bg-card);
+            border: 1px solid var(--text-dim);
+            padding: 2px 6px;
+            border-radius: 3px;
+            margin: 0 2px;
+        }
+        
+        .status {
+            margin-top: 10px;
+            padding: 10px;
+            border-radius: 4px;
+            text-align: center;
+        }
+        
+        .status.loading {
+            background: rgba(255, 200, 0, 0.2);
+            color: #ffcc00;
+        }
+        
+        .status.error {
+            background: rgba(255, 68, 68, 0.2);
+            color: var(--accent);
+        }
+        
+        .status.ready {
+            background: rgba(68, 255, 68, 0.2);
+            color: #44ff44;
+        }
+    </style>
+</head>
+<body>
+    <h1>RUNS DOOM</h1>
+    <p class="subtitle">Doom (1993) on the RUNS Standard Architecture</p>
+    
+    <div class="game-container">
+        <canvas id="game-canvas" width="640" height="400"></canvas>
+        
+        <div class="controls">
+            <label class="file-label" for="wad-input">Load WAD File</label>
+            <input type="file" id="wad-input" accept=".wad,.WAD">
+            <button id="freedoom-btn">Load Freedoom</button>
+            <button id="fullscreen-btn">Fullscreen</button>
+        </div>
+        
+        <div id="status" class="status"></div>
+        
+        <div class="stats">
+            <span id="tic-counter">Tic: 0</span> |
+            <span id="fps-counter">FPS: 0</span>
+        </div>
+    </div>
+    
+    <div class="key-help">
+        <p>
+            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move |
+            <kbd>←</kbd><kbd>→</kbd> Turn |
+            <kbd>Ctrl</kbd> Fire |
+            <kbd>Space</kbd> Use/Open |
+            <kbd>1</kbd>-<kbd>7</kbd> Weapons
+        </p>
+    </div>
+
+    <script type="module">
+        // Import WASM module (built by wasm-pack)
+        import init, { DoomGame } from './pkg/runs_doom.js';
+        
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        const status = document.getElementById('status');
+        const ticCounter = document.getElementById('tic-counter');
+        const fpsCounter = document.getElementById('fps-counter');
+        const wadInput = document.getElementById('wad-input');
+        const freedoomBtn = document.getElementById('freedoom-btn');
+        const fullscreenBtn = document.getElementById('fullscreen-btn');
+        
+        let game = null;
+        let running = false;
+        let lastTime = 0;
+        let frameCount = 0;
+        let fpsTime = 0;
+        
+        // Input state
+        const keys = new Set();
+        
+        // 35 Hz tic timing
+        const TIC_RATE = 35;
+        const TIC_MS = 1000 / TIC_RATE;
+        let ticAccumulator = 0;
+        
+        async function initGame() {
+            status.className = 'status loading';
+            status.textContent = 'Initializing WASM...';
+            
+            try {
+                await init();
+                game = new DoomGame();
+                
+                // Scale canvas for display (2x)
+                canvas.style.width = `${game.screen_width() * 2}px`;
+                canvas.style.height = `${game.screen_height() * 2}px`;
+                canvas.width = game.screen_width();
+                canvas.height = game.screen_height();
+                
+                status.className = 'status ready';
+                status.textContent = 'Ready - Load a WAD file to play';
+                
+            } catch (e) {
+                status.className = 'status error';
+                status.textContent = `Init error: ${e}`;
+                console.error(e);
+            }
+        }
+        
+        async function loadWad(data) {
+            if (!game) return;
+            
+            status.className = 'status loading';
+            status.textContent = 'Loading WAD...';
+            
+            try {
+                game.load_wad(new Uint8Array(data));
+                running = true;
+                requestAnimationFrame(gameLoop);
+                
+                status.className = 'status ready';
+                status.textContent = 'Playing!';
+                
+            } catch (e) {
+                status.className = 'status error';
+                status.textContent = `Load error: ${e}`;
+                console.error(e);
+            }
+        }
+        
+        function gameLoop(timestamp) {
+            if (!running) return;
+            
+            const deltaMs = timestamp - lastTime;
+            lastTime = timestamp;
+            ticAccumulator += deltaMs;
+            
+            // Run tics at 35 Hz
+            while (ticAccumulator >= TIC_MS) {
+                // Process input
+                const forward = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+                const side = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+                const turn = (keys.has('ArrowLeft') ? 1 : 0) - (keys.has('ArrowRight') ? 1 : 0);
+                const fire = keys.has('ControlLeft') || keys.has('ControlRight') ? 1 : 0;
+                const use = keys.has('Space') ? 2 : 0;
+                
+                game.set_input(
+                    forward * 0x10000 * 25,  // Forward speed
+                    side * 0x10000 * 24,      // Side speed
+                    turn * 640,               // Turn speed
+                    fire | use
+                );
+                
+                game.run_tic();
+                ticAccumulator -= TIC_MS;
+            }
+            
+            // Render (can be faster than tic rate)
+            game.render_to_canvas(ctx);
+            
+            // Update stats
+            frameCount++;
+            if (timestamp - fpsTime >= 1000) {
+                fpsCounter.textContent = `FPS: ${frameCount}`;
+                frameCount = 0;
+                fpsTime = timestamp;
+            }
+            ticCounter.textContent = `Tic: ${game.get_tic()}`;
+            
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // Event listeners
+        wadInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            const data = await file.arrayBuffer();
+            await loadWad(data);
+        });
+        
+        freedoomBtn.addEventListener('click', async () => {
+            status.className = 'status loading';
+            status.textContent = 'Downloading Freedoom...';
+            
+            try {
+                // Freedoom Phase 1 shareware WAD
+                const response = await fetch('https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip');
+                // Note: You'll need to host the WAD file or use a CORS proxy
+                status.className = 'status error';
+                status.textContent = 'Please download Freedoom manually and load the WAD file';
+            } catch (e) {
+                status.className = 'status error';
+                status.textContent = 'Failed to download. Please load WAD manually.';
+            }
+        });
+        
+        fullscreenBtn.addEventListener('click', () => {
+            canvas.requestFullscreen?.() || canvas.webkitRequestFullscreen?.();
+        });
+        
+        document.addEventListener('keydown', (e) => {
+            keys.add(e.code);
+            if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+                e.preventDefault();
+            }
+        });
+        
+        document.addEventListener('keyup', (e) => {
+            keys.delete(e.code);
+        });
+        
+        // Initialize on load
+        initGame();
+    </script>
+</body>
+</html>
